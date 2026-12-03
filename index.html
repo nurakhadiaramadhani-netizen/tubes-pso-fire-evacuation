@@ -80065,6 +80065,7 @@ _nS('controllers.Local'); _root['controllers']['Local']['standalone'] =
   burned-count
   total-room-patches
   bottleneck-density
+  safe-distances
 ]
 
 turtles-own [
@@ -80090,6 +80091,7 @@ to setup
   set safe-count 0
   set burned-count 0
   set bottleneck-density 0
+  set safe-distances []
 
   setup-room
   setup-exit
@@ -80110,8 +80112,8 @@ to setup-room
     set fire? false
     set burned? false
   ]
-  ;; Dinding batas luar ruangan (kecuali bagian bawah untuk pintu)
-  ask patches with [pxcor = min-pxcor or pxcor = max-pxcor or pycor = max-pycor] [
+  ;; Keempat dinding batas luar ruangan
+  ask patches with [pxcor = min-pxcor or pxcor = max-pxcor or pycor = min-pycor or pycor = max-pycor] [
     set pcolor black
     set obstacle? true
   ]
@@ -80119,16 +80121,54 @@ end
 
 to setup-exit
   let y-min min-pycor
-  ;; Dinding bawah
-  ask patches with [pycor = y-min] [
-    set pcolor black
-    set obstacle? true
+  let x-min min-pxcor
+  let half-w (exit-door-width / 2)
+
+  ;; Konfigurasi pintu keluar berdasarkan referensi D. P. Lestari dkk. (2020)
+  if exit-layout = "S1-1-Tengah" [
+    ;; S1: 1 Pintu di tengah dinding bawah
+    ask patches with [pycor = y-min and abs (pxcor) <= half-w] [
+      set pcolor green
+      set obstacle? false
+      set exit? true
+    ]
   ]
-  ;; Pintu darurat di tengah bawah sesuai lebar exit-door-width
-  ask patches with [pycor = y-min and abs (pxcor) <= (exit-door-width / 2)] [
-    set pcolor green
-    set obstacle? false
-    set exit? true
+
+  if exit-layout = "S2-1-Sudut" [
+    ;; S2: 1 Pintu di sudut kiri bawah (jauh dari sumber api pojok kanan atas)
+    ask patches with [pycor = y-min and pxcor >= (x-min + 1) and pxcor <= (x-min + 1 + exit-door-width)] [
+      set pcolor green
+      set obstacle? false
+      set exit? true
+    ]
+  ]
+
+  if exit-layout = "D1-2-Tengah" [
+    ;; D1: 2 Pintu di tengah dinding bawah dan tengah dinding kiri
+    ask patches with [pycor = y-min and abs (pxcor) <= half-w] [
+      set pcolor green
+      set obstacle? false
+      set exit? true
+    ]
+    ask patches with [pxcor = x-min and abs (pycor) <= half-w] [
+      set pcolor green
+      set obstacle? false
+      set exit? true
+    ]
+  ]
+
+  if exit-layout = "D2-2-Sudut" [
+    ;; D2: 2 Pintu di sudut kiri bawah dan sudut kiri atas
+    ask patches with [pycor = y-min and pxcor >= (x-min + 1) and pxcor <= (x-min + 1 + exit-door-width)] [
+      set pcolor green
+      set obstacle? false
+      set exit? true
+    ]
+    ask patches with [pxcor = x-min and pycor >= (max-pycor - 1 - exit-door-width) and pycor <= (max-pycor - 1)] [
+      set pcolor green
+      set obstacle? false
+      set exit? true
+    ]
   ]
 end
 
@@ -80148,7 +80188,7 @@ to setup-obstacles
 end
 
 to setup-fire
-  ;; Titik awal api muncul di sisi pojok atas
+  ;; Titik awal api muncul di sisi pojok kanan atas
   ask patches with [pxcor > (max-pxcor - 5) and pycor > (max-pycor - 5) and not obstacle? and not exit?] [
     set fire? true
     set pcolor red
@@ -80167,8 +80207,15 @@ to setup-people
     ;; Tempatkan agen secara acak di patch yang aman (bukan dinding/api/pintu)
     move-to one-of patches with [not obstacle? and not exit? and not fire?]
 
-    set target-x 0
-    set target-y min-pycor
+    ;; Tetapkan target pintu keluar terdekat saat inisialisasi
+    let nearest-exit min-one-of (patches with [exit?]) [distance myself]
+    ifelse nearest-exit != nobody [
+      set target-x [pxcor] of nearest-exit
+      set target-y [pycor] of nearest-exit
+    ] [
+      set target-x 0
+      set target-y min-pycor
+    ]
   ]
 end
 
@@ -80213,6 +80260,13 @@ to move-people
       die
     ]
 
+    ;; Perbarui target menuju pintu keluar terdekat (adaptif untuk 2 pintu & saat jalur terhalang)
+    let nearest-exit min-one-of (patches with [exit?]) [distance myself]
+    if nearest-exit != nobody [
+      set target-x [pxcor] of nearest-exit
+      set target-y [pycor] of nearest-exit
+    ]
+
     ;; 2. Deteksi bahaya api dalam jangkauan pandang (agent-vision-range)
     let nearby-fire patches in-radius agent-vision-range with [fire?]
     ifelse any? nearby-fire [
@@ -80221,15 +80275,21 @@ to move-people
       face closest-fire
       rt 180 + (random-normal 0 (panic-factor * 45))
     ] [
-      ;; Arahkan menuju pintu keluar + efek kepanikan (panic-factor)
+      ;; Arahkan menuju pintu keluar terdekat + efek kepanikan (panic-factor)
       facexy target-x target-y
       rt random-normal 0 (panic-factor * 30)
+
+      ;; Perilaku Follow-the-Crowd saat panik (referensi Lestari dkk., 2020)
+      let nearby-crowd other turtles in-radius 2.5
+      if any? nearby-crowd and random-float 1 < (panic-factor * 0.4) [
+        set heading (mean [heading] of nearby-crowd) + random-normal 0 15
+      ]
     ]
 
     ;; 3. Hindari rintangan (dinding/obstacle) dan api di depan
     avoid-hazards
 
-    ;; 4. Hindari tabrakan antar agen (memicu efek bottleneck saat panik tinggi)
+    ;; 4. Hindari tabrakan antar agen (memicu efek arching & clogging di depan pintu)
     if any? other turtles in-radius 0.7 [
       rt (random 60 - 30) * (1 + panic-factor)
     ]
@@ -80247,6 +80307,7 @@ to move-people
     if [exit?] of patch-here [
       set state "safe"
       set safe-count safe-count + 1
+      set safe-distances lput distance-traveled safe-distances
       die
     ]
   ]
@@ -80263,12 +80324,12 @@ to avoid-hazards
 end
 
 to update-metrics
-  ;; Hitung kepadatan agen di area radius 4 sekitar pintu keluar (bottleneck density)
-  let exit-center patch 0 min-pycor
-  if exit-center != nobody [
-    ask exit-center [
-      set bottleneck-density count turtles in-radius 4
-    ]
+  ;; Hitung kepadatan agen di area radius 4 sekitar seluruh pintu keluar (bottleneck density)
+  let exit-zones patches with [exit?]
+  ifelse any? exit-zones [
+    set bottleneck-density count turtles with [any? exit-zones in-radius 4]
+  ] [
+    set bottleneck-density 0
   ]
 end
 
@@ -80282,17 +80343,64 @@ to-report burned-area-percentage
 end]]></code>
   <widgets>
     <view x="368" wrappingAllowedX="true" y="10" frameRate="30.0" minPycor="-16" height="434" showTickCounter="true" patchSize="13.0" fontSize="10" wrappingAllowedY="true" width="434" tickCounterLabel="ticks" maxPycor="16" updateMode="0" maxPxcor="16" minPxcor="-16"></view>
-    <button x="10" y="5" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="55" display="setup">setup</button>
     <button x="70" y="5" height="40" disableUntilTicks="false" forever="true" kind="Observer" width="55" display="go">go</button>
-    <slider x="10" step="10" y="50" max="500" width="250" display="num-people" height="50" min="20" direction="Horizontal" default="20.0" variable="num-people"></slider>
-    <slider x="5" step="1" y="105" max="10" width="250" display="exit-door-width" height="50" min="1" direction="Horizontal" default="10.0" variable="exit-door-width"></slider>
-    <slider x="5" step="1" y="160" max="10" width="250" display="agent-vision-range" height="50" min="1" direction="Horizontal" default="2.0" variable="agent-vision-range"></slider>
+    <slider x="10" step="10" y="50" max="500" width="250" display="num-people" height="50" min="20" direction="Horizontal" default="340.0" variable="num-people"></slider>
+    <slider x="5" step="1" y="105" max="10" width="250" display="exit-door-width" height="50" min="1" direction="Horizontal" default="5.0" variable="exit-door-width"></slider>
+    <slider x="5" step="1" y="160" max="10" width="250" display="agent-vision-range" height="50" min="1" direction="Horizontal" default="5.0" variable="agent-vision-range"></slider>
     <slider x="5" step="0.1" y="215" max="1" width="250" display="panic-factor" height="50" min="0" direction="Horizontal" default="0.1" variable="panic-factor"></slider>
-    <slider x="10" step="0.01" y="275" max="0.30" width="250" display="fire-spread-rate" height="50" min="0.01" direction="Horizontal" default="0.05" variable="fire-spread-rate"></slider>
+    <slider x="10" step="0.01" y="275" max="0.30" width="250" display="fire-spread-rate" height="50" min="0.01" direction="Horizontal" default="0.01" variable="fire-spread-rate"></slider>
     <slider x="10" step="5" y="340" max="40" width="250" display="obstacle-density" height="50" min="0" direction="Horizontal" default="10.0" variable="obstacle-density"></slider>
-    <monitor x="10" precision="0" y="405" height="60" fontSize="11" width="100" display="Evacuation Time">ticks</monitor>
-    <monitor x="130" precision="0" y="405" height="60" fontSize="11" width="100" display="Bottleneck Density">bottleneck-density</monitor>
-    <monitor x="5" precision="2" y="470" height="60" fontSize="11" width="100" display="Burned Area (%)">burned-area-percentage</monitor>
+    <plot x="815" autoPlotX="true" yMax="50.0" autoPlotY="true" yAxis="people" y="10" xMin="0.0" height="175" legend="false" xMax="60.0" yMin="0.0" width="230" xAxis="distance" display="Travel Distance Distribution">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="1" display="distances" color="-16777216" legend="true">
+        <setup></setup>
+        <update><![CDATA[if length safe-distances > 0 [
+  set-histogram-num-bars 10
+  histogram safe-distances
+]]]></update>
+      </pen>
+    </plot>
+    <monitor x="815" precision="0" y="200" height="60" fontSize="11" width="100" display="Bottleneck Density">bottleneck-density</monitor>
+    <monitor x="815" precision="0" y="270" height="60" fontSize="11" width="100" display="Evacuation Time">ticks</monitor>
+    <chooser x="935" y="205" height="60" variable="exit-layout" current="1" width="250" display="exit-layout">
+      <choice type="string" value="S1-1-Tengah"></choice>
+      <choice type="string" value="S2-1-Sudut"></choice>
+      <choice type="string" value="D1-2-Tengah"></choice>
+      <choice type="string" value="D2-2-Sudut"></choice>
+    </chooser>
+    <monitor x="935" precision="2" y="270" height="60" fontSize="11" width="100" display="Burned Area (%)">burned-area-percentage</monitor>
+    <button x="10" y="5" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="55" display="setup">setup</button>
+    <plot x="1055" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="people" y="10" xMin="0.0" height="175" legend="true" xMax="10.0" yMin="0.0" width="230" xAxis="ticks" display="Agent Status">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="Safe" color="-11221820" legend="true">
+        <setup></setup>
+        <update>plot safe-count</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Evacuating" color="-955883" legend="true">
+        <setup></setup>
+        <update>plot count turtles</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Burned" color="-2674135" legend="true">
+        <setup></setup>
+        <update>plot burned-count</update>
+      </pen>
+    </plot>
+    <plot x="820" autoPlotX="true" yMax="10.0" autoPlotY="true" yAxis="value" y="340" xMin="0.0" height="175" legend="true" xMax="10.0" yMin="0.0" width="230" xAxis="ticks" display="Fire &amp; Bottleneck">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="Burned Area (%)" color="-2674135" legend="true">
+        <setup></setup>
+        <update>plot burned-area-percentage</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Bottleneck Density" color="-8630108" legend="true">
+        <setup></setup>
+        <update>plot bottleneck-density</update>
+      </pen>
+    </plot>
+    <monitor x="25" precision="17" y="400" height="60" fontSize="11" width="100" display="Burned">burned-count</monitor>
+    <monitor x="155" precision="17" y="405" height="60" fontSize="11" width="100" display="Safe">safe-count</monitor>
   </widgets>
   <info>## WHAT IS IT?
 
